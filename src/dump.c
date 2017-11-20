@@ -2806,7 +2806,7 @@ void jl_init_serializer(void)
                      jl_box_int32(27), jl_box_int32(28), jl_box_int32(29),
                      jl_box_int32(30), jl_box_int32(31), jl_box_int32(32),
 #ifndef _P64
-                     jl_box_int32(33), jl_box_int32(34), jl_box_int32(35),
+                     jl_box_int32(33),
 #endif
                      jl_box_int64(0), jl_box_int64(1), jl_box_int64(2),
                      jl_box_int64(3), jl_box_int64(4), jl_box_int64(5),
@@ -2820,7 +2820,7 @@ void jl_init_serializer(void)
                      jl_box_int64(27), jl_box_int64(28), jl_box_int64(29),
                      jl_box_int64(30), jl_box_int64(31), jl_box_int64(32),
 #ifdef _P64
-                     jl_box_int64(33), jl_box_int64(34), jl_box_int64(35),
+                     jl_box_int64(33),
 #endif
                      jl_labelnode_type, jl_linenumbernode_type, jl_gotonode_type,
                      jl_quotenode_type, jl_type_type, jl_bottom_type, jl_ref_type,
@@ -2847,7 +2847,7 @@ void jl_init_serializer(void)
                      jl_linenumbernode_type->name, jl_builtin_type->name, jl_gotonode_type->name,
                      jl_quotenode_type->name, jl_globalref_type->name, jl_typeofbottom_type->name,
                      jl_string_type->name, jl_abstractstring_type->name, jl_namedtuple_type,
-                     jl_namedtuple_typename,
+                     jl_namedtuple_typename, jl_invariantanytuple_type, jl_invarianttuple_typename,
 
                      ptls->root_task,
 
@@ -2886,6 +2886,7 @@ void jl_init_serializer(void)
     arraylist_push(&builtin_typenames, jl_tuple_typename);
     arraylist_push(&builtin_typenames, jl_vararg_typename);
     arraylist_push(&builtin_typenames, jl_namedtuple_typename);
+    arraylist_push(&builtin_typenames, jl_invarianttuple_typename);
 }
 
 #ifdef __cplusplus

@@ -515,6 +515,8 @@ extern JL_DLLEXPORT jl_datatype_t *jl_anytuple_type;
 extern JL_DLLEXPORT jl_datatype_t *jl_emptytuple_type;
 #define jl_tuple_type jl_anytuple_type
 extern JL_DLLEXPORT jl_unionall_t *jl_anytuple_type_type;
+extern JL_DLLEXPORT jl_datatype_t *jl_invariantanytuple_type;
+extern JL_DLLEXPORT jl_typename_t *jl_invarianttuple_typename;
 extern JL_DLLEXPORT jl_unionall_t *jl_vararg_type;
 extern JL_DLLEXPORT jl_typename_t *jl_vararg_typename;
 extern JL_DLLEXPORT jl_datatype_t *jl_task_type;

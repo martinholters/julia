@@ -35,6 +35,8 @@ jl_typename_t *jl_tuple_typename;
 jl_datatype_t *jl_anytuple_type;
 jl_datatype_t *jl_emptytuple_type=NULL;
 jl_unionall_t *jl_anytuple_type_type;
+jl_datatype_t *jl_invariantanytuple_type;
+jl_typename_t *jl_invarianttuple_typename;
 jl_typename_t *jl_vecelement_typename;
 jl_unionall_t *jl_vararg_type;
 jl_typename_t *jl_vararg_typename;
@@ -1877,6 +1879,17 @@ void jl_init_types(void)
     jl_anytuple_type->instance = NULL;
     jl_anytuple_type->hasfreetypevars = 0;
     jl_anytuple_type->isleaftype = 0;
+
+    jl_invariantanytuple_type = jl_new_datatype(jl_symbol("InvariantTuple"), core, jl_any_type, jl_emptysvec,
+                                       jl_emptysvec, jl_emptysvec, 0, 0, 0);
+    jl_invarianttuple_typename = jl_invariantanytuple_type->name;
+    jl_invariantanytuple_type->uid = 0;
+    jl_invariantanytuple_type->parameters = jl_svec(1, (jl_value_t*)jl_vararg_type);
+    jl_invariantanytuple_type->types = jl_invariantanytuple_type->parameters;
+    jl_invariantanytuple_type->layout = NULL;
+    jl_invariantanytuple_type->instance = NULL;
+    jl_invariantanytuple_type->hasfreetypevars = 0;
+    jl_invariantanytuple_type->isleaftype = 0;
 
     jl_tvar_t *tttvar = tvar("T");
     ((jl_datatype_t*)jl_type_type)->parameters = jl_svec(1, tttvar);
