@@ -295,6 +295,15 @@ JL_DLLEXPORT int (jl_is_leaf_type)(jl_value_t *v)
                 }
             }
         }
+        else if (((jl_datatype_t*)v)->name == jl_invarianttuple_typename) {
+            for(int i=0; i < l; i++) {
+                jl_value_t *p = jl_svecref(t,i);
+                if (jl_has_free_typevars(p) || jl_is_vararg_type(p)) {
+                    assert(!isleaf);
+                    return 0;
+                }
+            }
+        }
         else {
             for(int i=0; i < l; i++) {
                 if (jl_has_free_typevars(jl_svecref(t, i))) {
