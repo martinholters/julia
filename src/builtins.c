@@ -884,6 +884,21 @@ JL_CALLABLE(jl_f_apply_type)
         }
         return (jl_value_t*)jl_apply_tuple_type_v(&args[1], nargs-1);
     }
+    else if (args[0] == (jl_value_t*)jl_invariantanytuple_type) {
+        for(i=1; i < nargs; i++) {
+            jl_value_t *pi = args[i];
+            // TODO: should possibly only allow Types and TypeVars, but see
+            // https://github.com/JuliaLang/julia/commit/85f45974a581ab9af955bac600b90d9ab00f093b#commitcomment-13041922
+            if (jl_is_vararg_type(pi)) {
+                if (i != nargs-1)
+                    jl_type_error_rt("InvariantTuple", "non-final parameter", (jl_value_t*)jl_type_type, pi);
+            }
+            else if (!valid_type_param(pi)) {
+                jl_type_error_rt("InvariantTuple", "parameter", (jl_value_t*)jl_type_type, pi);
+            }
+        }
+        return (jl_value_t*)jl_apply_invarianttuple_type_v(&args[1], nargs-1);
+    }
     else if (args[0] == (jl_value_t*)jl_uniontype_type) {
         // Union{} has extra restrictions, so it needs to be checked after
         // substituting typevars (a valid_type_param check here isn't sufficient).

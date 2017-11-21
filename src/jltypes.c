@@ -882,6 +882,8 @@ jl_value_t *jl_apply_type(jl_value_t *tc, jl_value_t **params, size_t n)
 {
     if (tc == (jl_value_t*)jl_anytuple_type)
         return (jl_value_t*)jl_apply_tuple_type_v(params, n);
+    if (tc == (jl_value_t*)jl_invariantanytuple_type)
+        return (jl_value_t*)jl_apply_invarianttuple_type_v(params, n);
     if (tc == (jl_value_t*)jl_uniontype_type)
         return (jl_value_t*)jl_type_union(params, n);
     size_t i;
@@ -1051,6 +1053,7 @@ static size_t jl_type_depth(jl_value_t *dt)
 void jl_precompute_memoized_dt(jl_datatype_t *dt)
 {
     int istuple = dt->name == jl_tuple_typename;
+    int isinvarianttuple = dt->name == jl_invarianttuple_typename;
     size_t i, l = jl_nparams(dt);
     dt->isleaftype = !dt->abstract || (jl_type_type != NULL && dt->name == jl_type_typename);
     for (i = 0; i < l; i++) {
@@ -1063,6 +1066,8 @@ void jl_precompute_memoized_dt(jl_datatype_t *dt)
         if (dt->isleaftype)
             dt->isleaftype = (istuple ? (jl_is_leaf_type(p) || p == jl_bottom_type) :
                                         !dt->hasfreetypevars);
+        if (dt->isleaftype)
+            dt->isleaftype = (isinvarianttuple ? !jl_is_vararg_type(p) : !dt->hasfreetypevars);
     }
 }
 
@@ -1146,6 +1151,7 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
     jl_typestack_t top;
     jl_typename_t *tn = dt->name;
     int istuple = (tn == jl_tuple_typename);
+    int isinvarianttuple = (tn == jl_invarianttuple_typename);
     int isnamedtuple = (tn == jl_namedtuple_typename);
     // check type cache
     if (cacheable) {
@@ -1180,7 +1186,7 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
         return stack_lkup;
     }
 
-    if (!istuple) {
+    if (!istuple && !isinvarianttuple) {
         if (jl_is_vararg_type((jl_value_t*)dt) && ntp == 2) {
             if (!jl_is_long(iparams[1]) && !jl_is_typevar(iparams[1])) {
                 jl_type_error_rt("apply_type", "Vararg count", (jl_value_t*)jl_long_type, iparams[1]);
@@ -1189,7 +1195,7 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
         // check parameters against bounds in type definition
         check_datatype_parameters(tn, iparams, ntp);
     }
-    else if (ntp == 0 && jl_emptytuple_type != NULL) {
+    else if (istuple && ntp == 0 && jl_emptytuple_type != NULL) {
         // empty tuple type case
         if (cacheable) JL_UNLOCK(&typecache_lock); // Might GC
         return (jl_value_t*)jl_emptytuple_type;
@@ -1250,6 +1256,44 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
         }
     }
 
+    if (isinvarianttuple && ntp > 0 && jl_is_vararg_type(last)) {
+        isvatuple = 1;
+        // normalize InvariantTuple{..., Vararg{Int, 3}} to InvariantTuple{..., Int, Int, Int}
+        jl_value_t *va = jl_unwrap_unionall(last);
+        jl_value_t *va0 = jl_tparam0(va), *va1 = jl_tparam1(va);
+        // return same `InvariantTuple` object for types equal to it
+        if (ntp == 1 &&
+            (last == (jl_value_t*)jl_vararg_type ||  // InvariantTuple{Vararg} == InvariantTuple
+             (va0 == (jl_value_t*)jl_any_type &&
+              jl_is_unionall(last) && va1 == (jl_value_t*)((jl_unionall_t*)last)->var))) {
+            if (cacheable) JL_UNLOCK(&typecache_lock); // Might GC
+            JL_GC_POP();
+            return (jl_value_t*)jl_invariantanytuple_type;
+        }
+        if (jl_is_long(va1)) {
+            ssize_t nt = jl_unbox_long(va1);
+            if (nt < 0)
+                jl_errorf("apply_type: Vararg length N is negative: %zd", nt);
+            if (nt == 0 || !jl_has_free_typevars(va0)) {
+                if (cacheable) JL_UNLOCK(&typecache_lock); // Might GC
+                /*if (ntp == 1) {
+                    JL_GC_POP();
+                    return jl_tupletype_fill(nt, va0);
+                }*/
+                size_t i, l;
+                p = jl_alloc_svec(ntp - 1 + nt);
+                for (i = 0, l = ntp - 1; i < l; i++)
+                    jl_svecset(p, i, iparams[i]);
+                l = ntp - 1 + nt;
+                for (; i < l; i++)
+                    jl_svecset(p, i, va0);
+                jl_value_t *ndt = (jl_value_t*)jl_apply_invarianttuple_type(p);
+                JL_GC_POP();
+                return ndt;
+            }
+        }
+    }
+
     // move array of instantiated parameters to heap; we need to keep it
     if (p == NULL) {
         p = jl_alloc_svec_uninit(ntp);
@@ -1270,7 +1314,7 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
     ndt->parameters = p;
     jl_gc_wb(ndt, ndt->parameters);
     ndt->types = NULL; // to be filled in below
-    if (istuple) {
+    if (istuple || isinvarianttuple) {
         ndt->types = p;
     }
     else if (isnamedtuple) {
@@ -1317,7 +1361,7 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
     if (cacheable && !ndt->abstract)
         ndt->uid = jl_assign_type_uid();
 
-    if (istuple || isnamedtuple) {
+    if (istuple || isinvarianttuple || isnamedtuple) {
         ndt->super = jl_any_type;
     }
     else if (dt->super) {
@@ -1348,7 +1392,7 @@ static jl_value_t *inst_datatype_inner(jl_datatype_t *dt, jl_svec_t *p, jl_value
         jl_compute_field_offsets(ndt);
     }
 
-    if (istuple)
+    if (istuple || isinvarianttuple)
         ndt->ninitialized = ntp - isvatuple;
     else if (isnamedtuple)
         ndt->ninitialized = jl_svec_len(ndt->types);
@@ -1482,6 +1526,28 @@ static jl_value_t *inst_tuple_w_(jl_value_t *t, jl_typeenv_t *env, jl_typestack_
     jl_value_t *result = inst_datatype((jl_datatype_t*)tt, ip_heap, iparams, ntp, cacheable, stack);
     JL_GC_POP();
     return result;
+}
+
+static jl_tupletype_t *jl_apply_invarianttuple_type_v_(jl_value_t **p, size_t np, jl_svec_t *params)
+{
+    int cacheable = 1;
+    for(size_t i=0; i < np; i++) {
+        if (jl_has_free_typevars(p[i]) || jl_is_vararg_type(p[i]))
+            cacheable = 0;
+    }
+    jl_datatype_t *ndt = (jl_datatype_t*)inst_datatype(jl_invariantanytuple_type, params, p, np,
+                                                       cacheable, NULL);
+    return ndt;
+}
+
+JL_DLLEXPORT jl_tupletype_t *jl_apply_invarianttuple_type(jl_svec_t *params)
+{
+    return jl_apply_invarianttuple_type_v_(jl_svec_data(params), jl_svec_len(params), params);
+}
+
+JL_DLLEXPORT jl_tupletype_t *jl_apply_invarianttuple_type_v(jl_value_t **p, size_t np)
+{
+    return jl_apply_invarianttuple_type_v_(p, np, NULL);
 }
 
 static jl_value_t *inst_type_w_(jl_value_t *t, jl_typeenv_t *env, jl_typestack_t *stack, int check)
