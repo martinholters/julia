@@ -1550,6 +1550,35 @@ JL_DLLEXPORT jl_tupletype_t *jl_apply_invarianttuple_type_v(jl_value_t **p, size
     return jl_apply_invarianttuple_type_v_(p, np, NULL);
 }
 
+static jl_value_t *inst_invarianttuple_w_(jl_value_t *t, jl_typeenv_t *env, jl_typestack_t *stack, int check)
+{
+    jl_datatype_t *tt = (jl_datatype_t*)t;
+    jl_svec_t *tp = tt->parameters;
+    size_t ntp = jl_svec_len(tp);
+    int is_va = (ntp>0 && jl_is_vararg_type(jl_tparam(t,ntp-1)));
+    jl_value_t **iparams;
+    int onstack = ntp < jl_page_size/sizeof(jl_value_t*);
+    JL_GC_PUSHARGS(iparams, onstack ? ntp : 1);
+    jl_svec_t *ip_heap=NULL;
+    if (!onstack) {
+        ip_heap = jl_alloc_svec(ntp);
+        iparams[0] = (jl_value_t*)ip_heap;
+        iparams = jl_svec_data(ip_heap);
+    }
+    int cacheable = is_va ? 0 : 1;
+    int i;
+    for(i=0; i < ntp; i++) {
+        jl_value_t *elt = jl_svecref(tp, i);
+        jl_value_t *pi = (jl_value_t*)inst_type_w_(elt, env, stack, 0);
+        iparams[i] = pi;
+        if (ip_heap)
+            jl_gc_wb(ip_heap, pi);
+    }
+    jl_value_t *result = inst_datatype((jl_datatype_t*)tt, ip_heap, iparams, ntp, cacheable, stack);
+    JL_GC_POP();
+    return result;
+}
+
 static jl_value_t *inst_type_w_(jl_value_t *t, jl_typeenv_t *env, jl_typestack_t *stack, int check)
 {
     size_t i;
@@ -1623,6 +1652,8 @@ static jl_value_t *inst_type_w_(jl_value_t *t, jl_typeenv_t *env, jl_typestack_t
     jl_typename_t *tn = tt->name;
     if (tn == jl_tuple_typename)
         return inst_tuple_w_(t, env, stack, check);
+    if (tn == jl_invarianttuple_typename)
+        return inst_invarianttuple_w_(t, env, stack, check);
     size_t ntp = jl_svec_len(tp);
     jl_value_t **iparams;
     JL_GC_PUSHARGS(iparams, ntp);
