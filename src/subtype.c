@@ -825,6 +825,117 @@ static int subtype_tuple(jl_datatype_t *xd, jl_datatype_t *yd, jl_stenv_t *e, in
 
 static int forall_exists_equal(jl_value_t *x, jl_value_t *y, jl_stenv_t *e);
 
+static int subtype_invarianttuple(jl_datatype_t *xd, jl_datatype_t *yd, jl_stenv_t *e, int param)
+{
+    size_t lx = jl_nparams(xd), ly = jl_nparams(yd);
+    if (lx == 0 && ly == 0)
+        return 1;
+    size_t i=0, j=0;
+    int vx=0, vy=0, vvx = (lx > 0 && jl_is_vararg_type(jl_tparam(xd, lx-1)));
+    int vvy = (ly > 0 && jl_is_vararg_type(jl_tparam(yd, ly-1)));
+    if (vvx) {
+        if ((vvy && ly > lx) || (!vvy && ly < lx-1))
+            return 0;
+    }
+    else if ((vvy && ly > lx+1) || (!vvy && lx != ly)) {
+        return 0;
+    }
+    param = (param == 0 ? 1 : param);
+    jl_value_t *lastx=NULL, *lasty=NULL;
+    while (i < lx) {
+        jl_varbinding_t *vars_orig = e->vars;
+        jl_value_t *xi = jl_tparam(xd, i);
+        if (i == lx-1 && vvx) vx = 1;
+        jl_value_t *yi = NULL;
+        if (j < ly) {
+            yi = jl_tparam(yd, j);
+            if (j == ly-1 && vvy) vy = 1;
+        }
+        if (vx && !vy) {
+            if (!check_vararg_length(xi, ly+1-lx, e))
+                return 0;
+            jl_tvar_t *p1=NULL, *p2=NULL;
+            xi = unwrap_2_unionall(xi, &p1, &p2);
+            jl_value_t *N = jl_tparam1(xi);
+            if (N == (jl_value_t*)p1 || N == (jl_value_t*)p2)
+                return 0;
+            if (j >= ly) return 1;
+            xi = jl_tparam0(xi);
+        }
+        else if (j >= ly) {
+            return 0;
+        }
+        if (!vx && vy) {
+            jl_tvar_t *p1=NULL, *p2=NULL;
+            yi = jl_tparam0(unwrap_2_unionall(yi, &p1, &p2));
+            if (p1 != NULL) {
+                jl_varbinding_t vb = { p1, p1->lb, p1->ub, 1, NULL, 0, 0, 0, 0, e->invdepth, 0, NULL, e->vars };
+                e->vars = &vb;
+            }
+            //if (yi == (jl_value_t*)p1 || yi == (jl_value_t*)p2)
+            //    yi = ((jl_tvar_t*)yi)->ub;
+            //if (!vvx && yi == (jl_value_t*)jl_any_type)
+            //    break;  // if y ends in `Vararg{Any}` skip checking everything
+        }
+        if (vx && vy) {
+            // skip testing element type if vararg lengths are 0
+            if (jl_is_datatype(xi)) {
+                jl_value_t *xl = jl_tparam1(xi);
+                if (jl_is_typevar(xl)) {
+                    jl_varbinding_t *xlv = lookup(e, (jl_tvar_t*)xl);
+                    if (xlv && jl_is_long(xlv->lb) && jl_unbox_long(xlv->lb) == 0)
+                        break;
+                }
+            }
+            if (jl_is_datatype(yi)) {
+                jl_value_t *yl = jl_tparam1(yi);
+                if (jl_is_typevar(yl)) {
+                    jl_varbinding_t *ylv = lookup(e, (jl_tvar_t*)yl);
+                    if (ylv && jl_is_long(ylv->lb) && jl_unbox_long(ylv->lb) == 0)
+                        break;
+                }
+            }
+        }
+        if (xi == lastx &&
+            ((yi == lasty && !jl_has_free_typevars(xi) && !jl_has_free_typevars(yi)) ||
+             (yi == lasty && !vx && vy && jl_is_leaf_type(xi)))) {
+            // fast path for repeated elements
+        }
+        else if (e->Runions.depth == 0 && e->Lunions.depth == 0 && !jl_has_free_typevars(xi) && !jl_has_free_typevars(yi)) {
+            // fast path for separable sub-formulas
+            if (!jl_subtype(xi, yi) || !jl_subtype(yi, xi)) {
+                e->vars = vars_orig;
+                return 0;
+            }
+        }
+        //else if (!subtype(xi, yi, e, param) || !subtype(xi, yi, e, param)) {
+        else {
+            e->invdepth++;
+            if (!forall_exists_equal(xi, yi, e)) {
+                e->vars = vars_orig;
+                e->invdepth--;
+                return 0;
+            }
+            e->invdepth--;
+        }
+        e->vars = vars_orig;
+        if (vx && vy) break;
+        lastx = xi; lasty = yi;
+        if (i < lx-1 || !vx)
+            i++;
+        if (j < ly-1 || !vy)
+            j++;
+    }
+    // TODO: handle Vararg with explicit integer length parameter
+    vy = vy || (j < ly && jl_is_vararg_type(jl_tparam(yd,j)));
+    if (vy && !vx && lx+1 >= ly) {
+        // in Tuple{...,tn} <: Tuple{...,Vararg{T,N}}, check (lx+1-ly) <: N
+        if (!check_vararg_length(jl_tparam(yd,ly-1), lx+1-ly, e))
+            return 0;
+    }
+    return (lx==ly && vx==vy) || (vy && (lx >= (vx ? ly : (ly-1))));
+}
+
 // `param` means we are currently looking at a parameter of a type constructor
 // (as opposed to being outside any type constructor, or comparing variable bounds).
 // this is used to record the positions where type variables occur for the
@@ -934,6 +1045,8 @@ static int subtype(jl_value_t *x, jl_value_t *y, jl_stenv_t *e, int param)
         if (xd == jl_any_type) return 0;
         if (xd->name == jl_tuple_typename)
             return subtype_tuple(xd, yd, e, param);
+        if (xd->name == jl_invarianttuple_typename)
+            return subtype_invarianttuple(xd, yd, e, param);
         if (xd->name == jl_vararg_typename) {
             // Vararg: covariant in first parameter, invariant in second
             jl_value_t *xp1=jl_tparam0(xd), *xp2=jl_tparam1(xd), *yp1=jl_tparam0(yd), *yp2=jl_tparam1(yd);
