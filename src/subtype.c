@@ -1239,6 +1239,213 @@ JL_DLLEXPORT int jl_types_equal(jl_value_t *a, jl_value_t *b)
     return jl_subtype(a, b) && jl_subtype(b, a);
 }
 
+
+////////////////////////////////////////////////////////////////////////////////
+
+typedef struct _diagvarlist {
+    jl_tvar_t *var;
+    struct _diagvarlist *prev;
+} diagvarlist;
+
+void count_var_occurrences(jl_value_t *x, jl_stenv_t *e, int param);
+
+void count_var_occurrences_unionall(jl_unionall_t *u, jl_stenv_t *e, int param)
+{
+    jl_varbinding_t *btemp = e->vars;
+    // if the var for this unionall (based on identity) already appears somewhere
+    // in the environment, rename to get a fresh var.
+    while (btemp != NULL) {
+        if (btemp->var == u->var ||
+            // outer var can only refer to inner var if bounds changed
+            (btemp->lb != btemp->var->lb && jl_has_typevar(btemp->lb, u->var)) ||
+            (btemp->ub != btemp->var->ub && jl_has_typevar(btemp->ub, u->var))) {
+            u = rename_unionall(u);
+            break;
+        }
+        btemp = btemp->prev;
+    }
+    jl_varbinding_t vb = { u->var, u->var->lb, u->var->ub, 0, NULL, 0, 0, 0, 0, e->invdepth, 0, NULL, e->vars };
+    JL_GC_PUSH3(&u, &vb.lb, &vb.ub);
+    e->vars = &vb;
+
+    e->envidx++;
+    count_var_occurrences(u->body, e, param);
+    e->envidx--;
+    // widen Type{x} to typeof(x) in argument position
+    if (!vb.occurs_inv)
+        vb.lb = widen_Type(vb.lb);
+    // fill variable values into `envout` up to `envsz`
+    if (e->envidx < e->envsz) {
+        jl_value_t *val;
+        if (!vb.occurs_inv && vb.lb != jl_bottom_type)
+            val = is_leaf_bound(vb.lb) ? vb.lb : (jl_value_t*)jl_new_typevar(u->var->name, jl_bottom_type, vb.lb);
+        else if (vb.lb == vb.ub)
+            val = vb.lb;
+        else if (vb.lb != jl_bottom_type)
+            // TODO: for now return the least solution, which is what
+            // method parameters expect.
+            val = vb.lb;
+        else if (vb.lb == u->var->lb && vb.ub == u->var->ub)
+            val = (jl_value_t*)u->var;
+        else
+            val = (jl_value_t*)jl_new_typevar(u->var->name, vb.lb, vb.ub);
+        jl_value_t *oldval = e->envout[e->envidx];
+        // if we try to assign different variable values (due to checking
+        // multiple union members), consider the value unknown.
+        if (oldval && !jl_egal(oldval, val))
+            e->envout[e->envidx] = (jl_value_t*)u->var;
+        else
+            e->envout[e->envidx] = fix_inferred_var_bound(u->var, val);
+        // TODO: substitute the value (if any) of this variable into previous envout entries
+    }
+
+    // handle the "diagonal dispatch" rule, which says that a type var occurring more
+    // than once, and only in covariant position, is constrained to concrete types. E.g.
+    //  ( Tuple{Int, Int}    <: Tuple{T, T} where T) but
+    // !( Tuple{Int, String} <: Tuple{T, T} where T)
+    // Then check concreteness by checking that the lower bound is not an abstract type.
+    int diagonal = !vb.occurs_inv && vb.occurs_cov > 1;
+    if ((vb.concrete || (diagonal && is_leaf_typevar((jl_value_t*)u->var)))) {
+        if (vb.concrete && !diagonal && !is_leaf_bound(vb.ub)) {
+        // a non-diagonal var can only be a subtype of a diagonal var if its
+        // upper bound is concrete.
+        }
+        else if (jl_is_typevar(vb.lb)) {
+            jl_tvar_t *v = (jl_tvar_t*)vb.lb;
+            jl_varbinding_t *vlb = lookup(e, v);
+            if (vlb)
+                vlb->concrete = 1;
+        }
+    }
+
+    e->vars = vb.prev;
+
+    JL_GC_POP();
+}
+
+void count_var_occurrences_tuple(jl_datatype_t *xd, jl_stenv_t *e, int param)
+{
+    size_t lx = jl_nparams(xd);
+    if (lx == 0)
+        return;
+    size_t i=0;
+    int vx=0, vvx = (lx > 0 && jl_is_vararg_type(jl_tparam(xd, lx-1)));
+    param = (param == 0 ? 1 : param);
+    while (i < lx) {
+        jl_value_t *xi = jl_tparam(xd, i);
+        if (i == lx-1 && vvx) vx = 1;
+        if (vx) {
+            xi = jl_tparam0(jl_unwrap_unionall(xi));
+        }
+        /*
+        if (vx && vy) {
+            // skip testing element type if vararg lengths are 0
+            if (jl_is_datatype(xi)) {
+                jl_value_t *xl = jl_tparam1(xi);
+                if (jl_is_typevar(xl)) {
+                    jl_varbinding_t *xlv = lookup(e, (jl_tvar_t*)xl);
+                    if (xlv && jl_is_long(xlv->lb) && jl_unbox_long(xlv->lb) == 0)
+                        break;
+                }
+            }
+        }
+        */
+        count_var_occurrences(xi, e, param);
+        if (vx) break;
+        if (i < lx-1 || !vx)
+            i++;
+    }
+}
+
+void count_var_occurrences(jl_value_t *x, jl_stenv_t *e, int param)
+{
+    if (jl_is_uniontype(x)) {
+        jl_uniontype_t *xu = (jl_uniontype_t *) x;
+        count_var_occurrences(xu->a, e, param);
+        count_var_occurrences(xu->b, e, param);
+    }
+    if (jl_is_typevar(x)) {
+        jl_varbinding_t *xx = lookup(e, (jl_tvar_t*)x);
+        if (xx) record_var_occurrence(xx, e, param);
+    }
+    if (jl_is_unionall(x)) {
+        count_var_occurrences_unionall((jl_unionall_t*)x, e, param);
+    }
+    if (jl_is_datatype(x)) {
+        jl_datatype_t *xd = (jl_datatype_t*)x;
+        if (xd->name == jl_tuple_typename) {
+            count_var_occurrences_tuple(xd, e, param);
+            return;
+        }
+        size_t i, np = jl_nparams(xd);
+        e->invdepth++;
+        for (i=0; i < np; i++) {
+            jl_value_t *xi = jl_tparam(xd, i);
+            count_var_occurrences(xi, e, 2);
+            count_var_occurrences(xi, e, 0);
+        }
+        e->invdepth--;
+    }
+}
+
+jl_value_t *make_cov_invtuple(jl_svec_t* params, size_t i, diagvarlist *diags)
+{
+    if (i >= jl_svec_len(params)) {
+        return (jl_value_t*) jl_apply_invarianttuple_type(params);
+    }
+    else {
+        jl_value_t *pi = jl_svecref(params, i);
+        jl_value_t *ub = jl_unwrap_unionall(pi);
+        jl_tvar_t *tvar = jl_new_typevar(jl_symbol("#T"), jl_bottom_type, ub);
+        jl_svecset(params, i, tvar);
+        jl_value_t *body = make_cov_invtuple(params, i+1, diags);
+        return jl_rewrap_unionall(jl_new_struct(jl_unionall_type, tvar, body), pi);
+    }
+}
+
+jl_value_t *translate_tuples(jl_value_t *x, int cov, diagvarlist *diags)
+{
+    if (jl_is_datatype(x)) {
+        jl_datatype_t *xd = (jl_datatype_t*)x;
+        size_t lx = jl_nparams(xd);
+        jl_value_t *params = (jl_value_t*) jl_alloc_svec(lx);
+        cov = cov && xd->name == jl_tuple_typename;
+        for (size_t i = 0; i < lx; i++) {
+            jl_svecset(params, i, translate_tuples(jl_tparam(xd, i), cov, diags));
+        }
+        if (cov && xd->name == jl_tuple_typename) {
+            return make_cov_invtuple((jl_svec_t*) params, 0, diags);
+        }
+        else {
+            return jl_apply_type(xd->name->wrapper, jl_svec_data(params), lx);
+        }
+    }
+    if (jl_is_unionall(x)) {
+        jl_stenv_t e;
+        jl_unionall_t *u = (jl_unionall_t*) x;
+        init_stenv(&e, NULL, 0);
+        jl_varbinding_t vb = { u->var, u->var->lb, u->var->ub, 0, NULL, 0, 0, 0, 0, e.invdepth, 0, NULL, e.vars };
+        JL_GC_PUSH3(&u, &vb.lb, &vb.ub);
+        e.vars = &vb;
+        count_var_occurrences(u->body, &e, 0);
+        int diagonal = !vb.occurs_inv && vb.occurs_cov > 1;
+        printf("%d, %d -> %d\n", vb.occurs_inv, vb.occurs_cov, diagonal);
+        diagvarlist ndiags = { u->var, diags };
+        jl_value_t *body = translate_tuples(u->body, cov, diagonal ? &ndiags : diags);
+        JL_GC_POP();
+        return jl_new_struct(jl_unionall_type, u->var, body);
+    }
+    return x;
+}
+
+JL_DLLEXPORT jl_value_t *jl_translate_tuples(jl_value_t *x)
+{
+    return translate_tuples(x, 1, NULL);
+}
+
+////////////////////////////////////////////////////////////////////////////////
+
+
 int jl_tuple_isa(jl_value_t **child, size_t cl, jl_datatype_t *pdt)
 {
     if (jl_is_tuple_type(pdt) && !jl_is_va_tuple(pdt)) {

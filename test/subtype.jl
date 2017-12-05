@@ -7,7 +7,12 @@ macro UnionAll(var, expr)
     Expr(:where, esc(expr), esc(var))
 end
 
-const issub = (<:)
+#const issub = (<:)
+function issub(x,y)
+    x = ccall(:jl_translate_tuples, Any, (Any,), x)
+    y = ccall(:jl_translate_tuples, Any, (Any,), y)
+    x <: y
+end
 issub_strict(@nospecialize(x),@nospecialize(y)) = issub(x,y) && !issub(y,x)
 isequal_type(@nospecialize(x),@nospecialize(y)) = issub(x,y) && issub(y,x)
 notequal_type(@nospecialize(x),@nospecialize(y)) = !isequal_type(x, y)
