@@ -9,9 +9,17 @@ end
 
 #const issub = (<:)
 function issub(x,y)
-    x = ccall(:jl_translate_tuples, Any, (Any,), x)
-    y = ccall(:jl_translate_tuples, Any, (Any,), y)
-    x <: y
+    res1 = x <: y
+    x´ = ccall(:jl_translate_tuples, Any, (Any,), x)
+    y´ = ccall(:jl_translate_tuples, Any, (Any,), y)
+    res2 = x´ <: y´
+    if res1 != res2
+        @show x
+        @show y
+        @show x´
+        @show y´
+    end
+    return res2
 end
 issub_strict(@nospecialize(x),@nospecialize(y)) = issub(x,y) && !issub(y,x)
 isequal_type(@nospecialize(x),@nospecialize(y)) = issub(x,y) && issub(y,x)

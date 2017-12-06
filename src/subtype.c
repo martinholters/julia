@@ -844,6 +844,7 @@ static int subtype_invarianttuple(jl_datatype_t *xd, jl_datatype_t *yd, jl_stenv
     jl_value_t *lastx=NULL, *lasty=NULL;
     while (i < lx) {
         jl_varbinding_t *vars_orig = e->vars;
+        jl_varbinding_t vb = { NULL, NULL, NULL, 1, NULL, 0, 0, 0, 0, e->invdepth, 0, NULL, e->vars };
         jl_value_t *xi = jl_tparam(xd, i);
         if (i == lx-1 && vvx) vx = 1;
         jl_value_t *yi = NULL;
@@ -869,7 +870,10 @@ static int subtype_invarianttuple(jl_datatype_t *xd, jl_datatype_t *yd, jl_stenv
             jl_tvar_t *p1=NULL, *p2=NULL;
             yi = jl_tparam0(unwrap_2_unionall(yi, &p1, &p2));
             if (p1 != NULL) {
-                jl_varbinding_t vb = { p1, p1->lb, p1->ub, 1, NULL, 0, 0, 0, 0, e->invdepth, 0, NULL, e->vars };
+                //jl_varbinding_t vb = { p1, p1->lb, p1->ub, 1, NULL, 0, 0, 0, 0, e->invdepth, 0, NULL, e->vars };
+                vb.var = p1;
+                vb.lb = p1->lb;
+                vb.ub = p1->ub;
                 e->vars = &vb;
             }
             //if (yi == (jl_value_t*)p1 || yi == (jl_value_t*)p2)
@@ -1227,8 +1231,12 @@ static int subtype_in_env(jl_value_t *x, jl_value_t *y, jl_stenv_t *e)
     return forall_exists_subtype(x, y, &e2, 0);
 }
 
+JL_DLLEXPORT jl_value_t *jl_translate_tuples(jl_value_t *x);
+
 JL_DLLEXPORT int jl_subtype(jl_value_t *x, jl_value_t *y)
 {
+    //x = jl_translate_tuples(x);
+    //y = jl_translate_tuples(y);
     return jl_subtype_env(x, y, NULL, 0);
 }
 
@@ -1395,6 +1403,29 @@ jl_value_t *make_cov_invtuple(jl_svec_t* params, size_t i, diagvarlist *diags)
     }
     else {
         jl_value_t *pi = jl_svecref(params, i);
+        int diagonal = 0;
+        if (jl_is_typevar(pi)) {
+            diagvarlist *dd = diags;
+            while (dd != NULL) {
+                if (((jl_tvar_t*) pi) == diags->var) {
+                    diagonal = 1;
+                    break;
+                }
+                dd = diags->prev;
+            }
+        }
+        if (diagonal || jl_is_leaf_type(pi))
+            return make_cov_invtuple(params, i+1, diags);
+        if (jl_is_vararg_type(pi)) {
+            jl_tvar_t *p1=NULL, *p2=NULL;
+            jl_value_t *yi = jl_tparam0(unwrap_2_unionall(pi, &p1, &p2));
+            if (yi == (jl_value_t*)p1 || yi == (jl_value_t*)p2)
+                return make_cov_invtuple(params, i+1, diags);
+            jl_tvar_t *tvar = jl_new_typevar(jl_symbol("#T"), jl_bottom_type, yi);
+            jl_value_t *body = jl_wrap_vararg((jl_value_t*) tvar, jl_tparam1(unwrap_2_unionall(pi, &p1, &p2)));
+            jl_svecset(params, i, jl_new_struct(jl_unionall_type, tvar, jl_rewrap_unionall(body, pi)));
+            return make_cov_invtuple(params, i+1, diags);
+        }
         jl_value_t *ub = jl_unwrap_unionall(pi);
         jl_tvar_t *tvar = jl_new_typevar(jl_symbol("#T"), jl_bottom_type, ub);
         jl_svecset(params, i, tvar);
@@ -1409,16 +1440,20 @@ jl_value_t *translate_tuples(jl_value_t *x, int cov, diagvarlist *diags)
         jl_datatype_t *xd = (jl_datatype_t*)x;
         size_t lx = jl_nparams(xd);
         jl_value_t *params = (jl_value_t*) jl_alloc_svec(lx);
+        jl_value_t *res;
+        JL_GC_PUSH1(&params);
         cov = cov && xd->name == jl_tuple_typename;
         for (size_t i = 0; i < lx; i++) {
             jl_svecset(params, i, translate_tuples(jl_tparam(xd, i), cov, diags));
         }
         if (cov && xd->name == jl_tuple_typename) {
-            return make_cov_invtuple((jl_svec_t*) params, 0, diags);
+            res = make_cov_invtuple((jl_svec_t*) params, 0, diags);
         }
         else {
-            return jl_apply_type(xd->name->wrapper, jl_svec_data(params), lx);
+            res = jl_apply_type(xd->name->wrapper, jl_svec_data(params), lx);
         }
+        JL_GC_POP();
+        return res;
     }
     if (jl_is_unionall(x)) {
         jl_stenv_t e;
@@ -1429,7 +1464,7 @@ jl_value_t *translate_tuples(jl_value_t *x, int cov, diagvarlist *diags)
         e.vars = &vb;
         count_var_occurrences(u->body, &e, 0);
         int diagonal = !vb.occurs_inv && vb.occurs_cov > 1;
-        printf("%d, %d -> %d\n", vb.occurs_inv, vb.occurs_cov, diagonal);
+        //printf("%d, %d -> %d\n", vb.occurs_inv, vb.occurs_cov, diagonal);
         diagvarlist ndiags = { u->var, diags };
         jl_value_t *body = translate_tuples(u->body, cov, diagonal ? &ndiags : diags);
         JL_GC_POP();
